@@ -1,0 +1,35 @@
+name: Previsión MeteoGalicia
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # cada hora
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/meteosix.yml", "scripts/meteosix.py"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: meteosix
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar previsión
+        env:
+          METEOSIX_KEY: ${{ secrets.METEOSIX_KEY }}
+        run: python3 scripts/meteosix.py
+      - name: Guardar en el repositorio
+        run: |
+          git config user.name "olas-bot"
+          git config user.email "olas-bot@users.noreply.github.com"
+          git add data/m6.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Actualiza previsión MeteoGalicia"
+          git pull --rebase origin main
+          git push

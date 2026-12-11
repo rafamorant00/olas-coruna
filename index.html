@@ -258,7 +258,7 @@ h1,h2,h3,p{margin:0;font-weight:400}
   <div class="chips" id="chips"></div>
   <span class="lbl">Tu nivel (cambia qué es una buena ola)</span>
   <div class="lvls" id="lvls"></div>
-  <div class="keyrow"><span class="lbl">Clave MeteoGalicia</span><input id="m6key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tu clave de MeteoSIX"><span class="st" id="m6st"></span></div>
+  <div class="keyrow"><span class="lbl">Fuente</span><span class="st" id="m6st" style="grid-column:auto"></span></div>
   <div class="foot"><button type="button" class="pri" id="done">Listo</button></div>
 </section>
 
@@ -390,7 +390,7 @@ function build(raw){
     out[b.id]={beach:b, hours, sun};
   });
   if(raw.m6){ out.__m6=applyM6(out,raw.m6); }
-  const m6used=out.__m6; delete out.__m6; M6_STATE = raw.m6? (m6used?"ok":"error") : M6_STATE;
+  const m6used=out.__m6; delete out.__m6; if(raw.m6) M6_STATE = m6used?"ok":"off";
   annotateTides(out); return out;
 }
 // Marea: pleamares/bajamares y en qué punto está cada hora (baja, media, alta; sube o baja)
@@ -412,52 +412,37 @@ function annotateTides(data){
 
 
 // ================= MeteoGalicia (MeteoSIX v5) =================
-// Fuente principal cuando hay clave: olas (SWAN/WW3), viento, cielo y temperatura (WRF), agua (ROMS/MOHID) y mareas de puerto.
-// La clave NO está escrita en el código: se guarda solo en este teléfono (localStorage) y viaja en cada petición a MeteoGalicia.
-const M6_BASE = "https://servizos.meteogalicia.gal/apiv5/";
-const m6Key = () => store.get("m6key","");
+// Fuente principal: olas (SWAN/WW3), viento, cielo y temperatura (WRF), agua y mareas de puerto.
+// MeteoGalicia no deja consultarle desde el navegador, así que GitHub la descarga cada hora con la clave
+// guardada como secreto (scripts/meteosix.py) y la deja en data/m6.json junto a la app. La clave nunca llega al móvil.
 const M6_SKY = {SUNNY:0,HIGH_CLOUDS:1,MID_CLOUDS:2,PARTLY_CLOUDY:2,OVERCAST:3,CLOUDY:3,FOG:45,FOG_BANK:45,MIST:45,DRIZZLE:51,WEAK_RAIN:61,RAIN:63,WEAK_SHOWERS:80,SHOWERS:80,OVERCAST_AND_SHOWERS:81,STORMS:95,STORM_THEN_CLOUDY:95,INTERMITENT_SNOW:71,SNOW:73,MELTED_SNOW:66,RAIN_HAIL:96};
-let M6_STATE = "off"; // off | ok | error
+let M6_STATE = "off", M6_AT = null; // off | ok | old
 async function loadM6(){
-  const key=m6Key(); if(!key) return null;
-  const n=madrid(), end=new Date(new Date(n.day+"T12:00:00").getTime()+6*864e5);
-  const endDay=end.getFullYear()+"-"+pad(end.getMonth()+1)+"-"+pad(end.getDate());
-  const k=encodeURIComponent(key);
-  const off=BEACHES.map(offshorePoint).map(p=>`${p.lon},${p.lat}`).join(";"), on=BEACHES.map(b=>`${b.lon},${b.lat}`).join(";");
-  const numUrl=`${M6_BASE}getNumericForecastInfo?coords=${encodeURIComponent(off)}&variables=significative_wave_height,mean_wave_direction,relative_peak_period,sea_water_temperature,sky_state,temperature,wind&lang=es&format=application/json&API_KEY=${k}`;
-  const tideUrl=`${M6_BASE}getTidesInfo?coords=${encodeURIComponent(on)}&startTime=${n.day}T00:00:00&endTime=${endDay}T23:59:59&lang=es&format=application/json&API_KEY=${k}`;
-  const [num,tid]=await Promise.allSettled([fetchJSON(numUrl),fetchJSON(tideUrl)]);
-  const ok=r=>r.status==="fulfilled"&&r.value&&Array.isArray(r.value.features);
-  if(!ok(num)&&!ok(tid)) throw new Error("MeteoSIX");
-  return {num:ok(num)?num.value:null, tides:ok(tid)?tid.value:null};
+  const d=await fetchJSON("data/m6.json?t="+Math.floor(Date.now()/6e5));
+  if(!d||!d.beaches) throw new Error("sin datos");
+  M6_AT=d.at; if(Date.now()-Date.parse(d.at)>36e5*12){ M6_STATE="old"; return null; }
+  return d;
 }
-const m6Hour = ti => ti? ti.slice(0,13)+":00" : null;   // "2026-12-10T22:00:00+01:00" -> "2026-12-10T22:00"
 function applyM6(out,m6){
-  if(!m6) return false; let used=false;
-  BEACHES.forEach((b,i)=>{
-    const e=out[b.id]; if(!e) return; const byT=new Map(e.hours.map(h=>[h.t,h]));
-    const f=m6.num&&m6.num.features&&m6.num.features[i];
-    if(f) (f.properties.days||[]).forEach(d=>(d.variables||[]).forEach(v=>(v.values||[]).forEach(x=>{
-      const h=byT.get(m6Hour(x.timeInstant)); if(!h) return; const val=x.value;
-      switch(v.name){
-        case "significative_wave_height": if(val!=null&&val>=0){ h.swellH=val; h.waveH=val; h.windWaveH=0; used=true; } break;
-        case "mean_wave_direction": if(val!=null&&val>=0){ h.swellD=val; h.waveD=val; } break;
-        case "relative_peak_period": if(val!=null&&val>0){ h.swellP=val; h.waveP=val; } break;
-        case "sea_water_temperature": if(val!=null&&val>-5) h.sst=val; break;
-        case "temperature": if(val!=null&&val>-50) h.temp=val; break;
-        case "sky_state": if(M6_SKY[val]!=null) h.code=M6_SKY[val]; break;
-        case "wind": if(x.moduleValue!=null&&x.moduleValue>=0){ h.windS=x.moduleValue; h.windD=x.directionValue; } break;
-      }})));
-    const t=m6.tides&&m6.tides.features&&m6.tides.features[i];
-    if(t){ let any=false; (t.properties.days||[]).forEach(d=>(d.variables||[]).forEach(v=>(v.values||[]).forEach(x=>{
-      if(!x.timeInstant||x.timeInstant.slice(14,16)!=="00") return; const h=byT.get(m6Hour(x.timeInstant)); if(h&&x.height!=null){ h.sea=x.height; h.seaM6=true; any=true; } })));
-      if(any){ used=true; e.port=t.properties.port&&t.properties.port.name || t.properties.referencePort&&t.properties.referencePort.name || null;
-        // MeteoSIX da la altura sobre la bajamar del puerto; Open-Meteo, sobre el nivel medio. No se mezclan: sin dato de MeteoSIX, sin marea.
-        e.hours.forEach(h=>{ if(!h.seaM6) h.sea=null; }); } }
+  if(!m6||!m6.beaches) return false; let used=false;
+  BEACHES.forEach(b=>{
+    const e=out[b.id], src=m6.beaches[b.id]; if(!e||!src||!src.h) return;
+    let tide=false;
+    e.hours.forEach(h=>{ const v=src.h[h.t.slice(0,13)]; if(!v) return;
+      const [H,D,P,W,T,S,WS,WD,TI]=v;
+      if(H!=null&&H>=0){ h.swellH=H; h.waveH=H; h.windWaveH=0; used=true; }
+      if(D!=null&&D>=0){ h.swellD=D; h.waveD=D; }
+      if(P!=null&&P>0){ h.swellP=P; h.waveP=P; }
+      if(W!=null) h.sst=W;
+      if(T!=null) h.temp=T;
+      if(S!=null&&M6_SKY[S]!=null) h.code=M6_SKY[S];
+      if(WS!=null){ h.windS=WS; h.windD=WD; used=true; }
+      if(TI!=null){ h.sea=TI; h.seaM6=true; tide=true; } });
+    // MeteoSIX da la altura sobre la bajamar del puerto; Open-Meteo, sobre el nivel medio. No se mezclan.
+    if(tide){ used=true; e.port=src.port||null; e.hours.forEach(h=>{ if(!h.seaM6) h.sea=null; }); }
   });
   return used;
 }
-
 // ================= Interpretación =================
 function sizeWord(h){ if(h<0.3) return "casi plano"; if(h<0.6) return "a la rodilla"; if(h<0.9) return "a la cintura"; if(h<1.2) return "al pecho"; if(h<1.6) return "a la cabeza"; if(h<2.2) return "por encima de la cabeza"; if(h<3) return "grandes"; return "muy grandes"; }
 function windType(h,b){ if(h.windD==null) return null; const d=angDiff(h.windD,b.face); return d<=60?"onshore":d>=120?"offshore":"cross"; }
@@ -546,7 +531,7 @@ function explain(h){
   const p=h.p, lv=LV(), w=Math.round(kn(h.windS));
   const parts=[`Olas ${sizeWord(p.shore)} (${fmt(p.shore)} m), ${sizeJudge(p.shore,lv)}`];
   if(p.wt) parts.push(w<3?"casi sin viento":`viento ${WIND[p.wt].name.toLowerCase()} de ${w} nudos`);
-  const tt=tideTxt(h); if(tt) parts.push(tt.split(":")[0]);
+  const tt=tideTxt(h); if(tt) parts.push(tt.split(/[,:]/)[0]);
   let why = parts.join(", ")+".";
   // La lección: el factor que más pesa en esta franja
   const f=[["size",p.hs],["wind",0.35+0.65*p.ws],["period",0.6+0.4*p.ps],["tide",0.85+0.15*p.ts]];
@@ -667,8 +652,8 @@ function renderPick(){
     c.append(el("button",{type:"button",class:"chip","aria-pressed":String(on),onclick:()=>{ const i=state.sel.indexOf(b.id); if(i>=0) state.sel.splice(i,1); else state.sel.push(b.id); state.sel.sort((a,z)=>BEACHES.findIndex(x=>x.id===a)-BEACHES.findIndex(x=>x.id===z)); store.set("sel",state.sel); renderPick(); }},
       el("b",{text:b.name}), el("small",{text:b.area}))); });
   $("#pick-n").textContent=state.sel.length+" elegidas";
-  const ki=$("#m6key"); if(document.activeElement!==ki) ki.value=m6Key();
-  $("#m6st").innerHTML = !m6Key() ? "Sin clave: se usa Open-Meteo." : M6_STATE==="ok" ? `<span class="dot" style="background:var(--good)"></span>MeteoGalicia conectado` : M6_STATE==="error" ? `<span class="dot" style="background:var(--bad)"></span>MeteoGalicia no responde: se usa Open-Meteo` : "Clave guardada.";
+  const at=M6_AT? new Date(M6_AT).toLocaleString("es-ES",{timeZone:"Europe/Madrid",weekday:"short",hour:"2-digit",minute:"2-digit"}) : null;
+  $("#m6st").innerHTML = M6_STATE==="ok" ? `<span class="dot" style="background:var(--good)"></span>MeteoGalicia (actualizado ${at})` : M6_STATE==="old" ? `<span class="dot" style="background:var(--ok)"></span>MeteoGalicia sin actualizar desde ${at}: se usa Open-Meteo` : `<span class="dot" style="background:var(--bad)"></span>Sin datos de MeteoGalicia: se usa Open-Meteo`;
   const l=$("#lvls"); l.textContent="";
   LEVELS.forEach(x=>l.append(el("button",{type:"button","aria-pressed":String(x.n===state.level),onclick:()=>setLevel(x.n)}, String(x.n), el("small",{text:x.name}))));
 }
@@ -867,7 +852,7 @@ function render(){ if(!DATA) return; if(screen==="home") renderHome(); else if(s
 window.addEventListener("popstate",()=>{ screen="home"; document.querySelectorAll(".screen").forEach(x=>x.classList.toggle("on",x.id==="home")); state.t=null; render(); });
 $("#back").onclick=()=>history.back();
 $("#edit").onclick=()=>show("pick");
-$("#done").onclick=()=>{ const v=$("#m6key").value.trim(); if(v!==m6Key()){ store.set("m6key",v); M6_STATE=v?"off":"off"; setStatus("cargando…",false); loadData(); } history.back(); };
+$("#done").onclick=()=>history.back();
 window.addEventListener("resize",()=>render());
 
 // ================= Carga =================
@@ -875,7 +860,7 @@ function setStatus(txt,live){ const s=$("#status"); s.classList.toggle("live",!!
 async function loadData(){
   let raw=null;
   const demo=new URLSearchParams(location.search).has("demo");
-  const m6p = demo? Promise.resolve(null) : loadM6().catch(()=>{ M6_STATE=m6Key()?"error":"off"; return null; });
+  const m6p = demo? Promise.resolve(null) : loadM6().catch(()=>{ M6_STATE="off"; return null; });
   try{ if(demo) throw new Error("demo"); raw=await loadLive(); LIVE=true; }
   catch(err){ const c=store.get("cache",null); if(c&&Date.now()-c.at<36e5*30){ raw=c.raw; LIVE=true; setStatus("sin conexión, última descarga",false); } else { raw=demoData(); LIVE=false; } }
   const m6=await m6p;
@@ -887,7 +872,7 @@ async function loadData(){
   if(!LIVE) setStatus("datos de ejemplo",false);
   render();
 }
-(()=>{ const q=new URLSearchParams(location.search); const k=q.get("key"); if(k){ store.set("m6key",k.trim()); q.delete("key"); try{ history.replaceState(null,"",location.pathname+(q.toString()?"?"+q:"")+location.hash); }catch(e){} } })();
+try{ localStorage.removeItem("olascoru4.m6key"); }catch(e){}  // la clave ya no se guarda en el móvil
 loadData();
 setInterval(()=>{ if(!document.hidden) loadData(); }, 30*60*1000);
 if("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(()=>{});
