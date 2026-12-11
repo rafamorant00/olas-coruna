@@ -28,8 +28,9 @@ def offshore(lat, lon, face):
 def get(op, params, key):
     q = urllib.parse.urlencode({**params, "API_KEY": key}, safe=",;:")
     url = BASE + op + "?" + q
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) olas-coruna/1.0", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             body = r.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
@@ -66,6 +67,9 @@ def main():
     num = get("getNumericForecastInfo", {"coords": off, "variables": ",".join(FIELDS), "lang": "es", "format": "application/json"}, key)
     tides = get("getTidesInfo", {"coords": on, "startTime": now.strftime("%Y-%m-%dT00:00:00"), "endTime": end.strftime("%Y-%m-%dT23:59:59"), "lang": "es", "format": "application/json"}, key)
     if not num and not tides:
+        # Diagnóstico: una petición mínima para saber si falla la clave, el formato o el acceso
+        get("getNumericForecastInfo", {"coords": "-8.41,43.37"}, key)
+        get("getNumericForecastInfo", {"coords": "-8.41,43.37", "format": "application/json"}, key)
         return 1
     out = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "beaches": {}}
     for i, (bid, *_rest) in enumerate(BEACHES):
